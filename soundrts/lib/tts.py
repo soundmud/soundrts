@@ -6,7 +6,6 @@ from queue import Queue
 from typing import Callable, List, Tuple
 
 import prism
-
 from .log import exception
 
 
@@ -16,11 +15,20 @@ class _TTS:
 
     def __init__(self, wait_delay_per_character):
         self._context=prism.Context(on_availability=self._availability_changed)
-        self.o = self._context.create_best()
+        self.o = self._select()
         self._wait_delay_per_character = wait_delay_per_character
 
     def _availability_changed(self, backend_id, name, available):
         _queue.put((self._reselect, []))
+
+    def _select(self):
+        o = self._context.create_best()
+        if o.features.is_speech_engine and o.name == "OneCore":
+            try:
+                o = self._context.create(prism.BackendId.SAPI)
+            except (ValueError, prism.PrismError):
+                pass
+        return o
 
     def _reselect(self):
         with _lock:
@@ -28,7 +36,7 @@ class _TTS:
 
     def recreate(self):
         try:
-            self.o = self._context.create_best()
+            self.o = self._select()
         except (ValueError, prism.PrismError):
             self.o = None
         self._end_time = None
