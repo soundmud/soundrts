@@ -1,7 +1,7 @@
 upnpclient
 
 pygame
-git+https://github.com/soundmud/accessible_output2
+prismatoid
 chardet
 cloudpickle
 requests

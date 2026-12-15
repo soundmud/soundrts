@@ -5,7 +5,7 @@ import time
 from queue import Queue
 from typing import Callable, List, Tuple
 
-import accessible_output2.outputs.auto
+import prism
 
 from .log import exception
 
@@ -15,17 +15,46 @@ class _TTS:
     _end_time = None
 
     def __init__(self, wait_delay_per_character):
-        self.o = accessible_output2.outputs.auto.Auto()
+        self._context=prism.Context(on_availability=self._availability_changed)
+        self.o = self._context.create_best()
         self._wait_delay_per_character = wait_delay_per_character
 
+    def _availability_changed(self, backend_id, name, available):
+        _queue.put((self._reselect, []))
+
+    def _reselect(self):
+        with _lock:
+            self.recreate()
+
+    def recreate(self):
+        try:
+            self.o = self._context.create_best()
+        except (ValueError, prism.PrismError):
+            self.o = None
+        self._end_time = None
+
+    def _output(self, text) -> bool:
+        try:
+            self.o.output(text, interrupt=True)
+            return True
+        except prism.PrismError:
+            return False
+
     def IsSpeaking(self):
+        if self.o is None:
+            return False
         if self._end_time is None:
             return False
         else:
             return self._end_time > time.time()
 
     def Speak(self, text):
-        self.o.output(text, interrupt=True)
+        if not text:
+            return 
+        if self.o is None or not self._output(text):
+            self.recreate()
+            if self.o is None or not self._output(text):
+                return
         self._end_time = time.time() + len(text) * self._wait_delay_per_character
         nb_digits = sum(c.isdigit() for c in text)
         from soundrts import parameters
@@ -33,7 +62,11 @@ class _TTS:
         self._end_time += nb_digits * digit_bonus * self._wait_delay_per_character
 
     def Stop(self):
-        self.o.output("", interrupt=True)
+        if self.o is not None:
+            try:
+                self.o.stop()
+            except prism.PrismError:
+                pass
         self._end_time = None
 
 
@@ -57,6 +90,8 @@ def _speak(text):
 
 def speak(text: str):
     global _is_speaking
+    if _tts is None:
+        return
     assert isinstance(text, str)
     _queue.put((_speak, [text]))
     _is_speaking = True
@@ -74,6 +109,8 @@ def _stop():
 
 
 def stop():
+    if _tts is None:
+        return
     _queue.put((_stop, []))
 
 
@@ -115,7 +152,12 @@ def _loop2():
 def init(wait_delay_per_character):
     global _tts, _lock
     _lock = threading.Lock()
-    _tts = _TTS(wait_delay_per_character)
+    try:
+        _tts = _TTS(wait_delay_per_character)
+    except (ValueError, prism.PrismError) as e:
+        exception("no speech backend available: %s", e)
+        _tts = None
+        return
     t = threading.Thread(target=_loop)
     t.daemon = True
     t.start()
